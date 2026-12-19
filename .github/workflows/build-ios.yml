@@ -1,0 +1,67 @@
+name: Build OpenWhoop unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-ios.yml'
+      - 'ios/**'
+      - 'Packages/**'
+      - 'protocol/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+      - name: Prepare app configuration and project
+        working-directory: ios
+        run: |
+          cp OpenWhoop/Config/Secrets.example.xcconfig OpenWhoop/Config/Secrets.xcconfig
+          xcodegen generate
+          xcodebuild -list -project OpenWhoop.xcodeproj
+      - name: Build unsigned application
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project OpenWhoop.xcodeproj \
+            -scheme OpenWhoop \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' build 2>&1 | tee "$RUNNER_TEMP/openwhoop-build.log"
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/OpenWhoop.app Payload/
+          test -f Payload/OpenWhoop.app/Info.plist
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' Payload/OpenWhoop.app/Info.plist)
+          test -f "Payload/OpenWhoop.app/$executable"
+          lipo -verify_arch arm64 "Payload/OpenWhoop.app/$executable"
+          ditto -c -k --keepParent Payload OpenWhoop.ipa
+          unzip -t OpenWhoop.ipa
+          shasum -a 256 OpenWhoop.ipa > OpenWhoop.ipa.sha256
+      - name: Upload IPA and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWhoop-iOS
+          path: |
+            OpenWhoop.ipa
+            OpenWhoop.ipa.sha256
+          if-no-files-found: error
+      - name: Upload diagnostic build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWhoop-build-log
+          path: ${{ runner.temp }}/openwhoop-build.log
+          if-no-files-found: ignore
